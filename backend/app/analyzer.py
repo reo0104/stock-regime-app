@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 import re
 from typing import List, Tuple
@@ -25,6 +26,8 @@ from app.config import (
 )
 from app.schemas import (
     AnalyzeResponse,
+    BatchAnalyzeResponse,
+    BatchTickerResult,
     CandlePoint,
     FeatureSetType,
     IntervalType,
@@ -341,4 +344,101 @@ def analyze_ticker(
         segments=segments,
         current_state=candles[-1].state,
         summaries=summaries,
+    )
+
+
+def _analyze_single_for_batch(
+    normalized_ticker: str,
+    period: PeriodType,
+    interval: IntervalType,
+    feature_set: FeatureSetType,
+) -> BatchTickerResult:
+    try:
+        res = analyze_ticker(
+            ticker=normalized_ticker,
+            period=period,
+            interval=interval,
+            feature_set=feature_set,
+        )
+        current_seg = res.segments[-1]
+        current_summary = next(
+            (s for s in res.summaries if s.state == res.current_state),
+            res.summaries[-1],
+        )
+        total_bars = len(res.candles)
+        appearance_ratio = (
+            round((current_summary.total_bars / total_bars) * 100.0, 1)
+            if total_bars > 0
+            else 0.0
+        )
+        weighted_vol = (
+            round(
+                sum(s.volatility_pct * s.total_bars for s in res.summaries) / total_bars,
+                3,
+            )
+            if total_bars > 0
+            else current_summary.volatility_pct
+        )
+        return BatchTickerResult(
+            ticker=res.ticker,
+            status="ok",
+            total_bars=total_bars,
+            total_states=len(res.summaries),
+            current_state=res.current_state,
+            current_segment_start=current_seg.start_time,
+            current_segment_bars=current_seg.bars,
+            avg_return_pct=current_summary.avg_return_pct,
+            volatility_pct=current_summary.volatility_pct,
+            weighted_volatility_pct=weighted_vol,
+            win_rate_pct=current_summary.win_rate_pct,
+            appearance_ratio_pct=appearance_ratio,
+            warnings=res.warnings,
+        )
+    except AnalysisError as exc:
+        return BatchTickerResult(
+            ticker=normalized_ticker,
+            status="error",
+            error=str(exc),
+        )
+    except Exception as exc:  # pragma: no cover
+        return BatchTickerResult(
+            ticker=normalized_ticker,
+            status="error",
+            error=f"解析処理中にエラーが発生しました: {exc}",
+        )
+
+
+def analyze_tickers_batch(
+    tickers: List[str],
+    period: PeriodType,
+    interval: IntervalType,
+    feature_set: FeatureSetType,
+) -> BatchAnalyzeResponse:
+    """複数銘柄のレジームを一括解析する（入力順維持・重複除去・部分失敗許容）。"""
+    normalized_unique: List[str] = list(
+        dict.fromkeys(normalize_ticker(t) for t in tickers if t.strip())
+    )
+
+    if len(normalized_unique) <= 1:
+        results = [
+            _analyze_single_for_batch(t, period, interval, feature_set)
+            for t in normalized_unique
+        ]
+    else:
+        max_workers = min(4, len(normalized_unique))
+        with ThreadPoolExecutor(max_workers=max_workers) as executor:
+            results = list(
+                executor.map(
+                    lambda tk: _analyze_single_for_batch(
+                        tk, period, interval, feature_set
+                    ),
+                    normalized_unique,
+                )
+            )
+
+    return BatchAnalyzeResponse(
+        period=period,
+        interval=interval,
+        feature_set=feature_set,
+        results=results,
     )

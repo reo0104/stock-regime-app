@@ -1,43 +1,87 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, {
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { useSearchParams } from "next/navigation";
 import {
   AlertCircle,
   AlertTriangle,
   BarChart3,
   HelpCircle,
+  LineChart,
+  ListChecks,
   Loader2,
 } from "lucide-react";
+import { BatchRegimePanel } from "@/components/BatchRegimePanel";
 import { ControlBar, TIMEFRAME_PRESETS } from "@/components/ControlBar";
 import { CurrentRegimeCard } from "@/components/CurrentRegimeCard";
 import { HelpModal } from "@/components/HelpModal";
 import { RegimeChart } from "@/components/RegimeChart";
 import { RegimeSummaryTable } from "@/components/RegimeSummaryTable";
-import { analyzeStock } from "@/lib/api";
+import { analyzeStock, analyzeStocksBatch } from "@/lib/api";
 import {
   applyStateMergeMap,
   formatJstTimestamp,
   normalizeTickerInput,
+  parseTickerList,
 } from "@/lib/regime";
-import type { AnalyzeResponse, FeatureSetType } from "@/types/analysis";
+import type {
+  AnalyzeResponse,
+  BatchAnalyzeResponse,
+  FeatureSetType,
+} from "@/types/analysis";
 
-export default function HomePage() {
-  const [ticker, setTicker] = useState<string>("7203.T");
+type AppMode = "single" | "batch";
+
+function resolveTimeframeIdFromParams(
+  periodParam: string | null,
+  intervalParam: string | null
+): string {
+  const period = periodParam?.toLowerCase() ?? "";
+  const interval = intervalParam?.toLowerCase() ?? "";
+  if (interval === "1h" || period === "6mo") return "1h-6mo";
+  if (period === "10y") return "1d-10y";
+  if (period === "3y") return "1d-3y";
+  return "1d-5y";
+}
+
+function DashboardContent() {
+  const searchParams = useSearchParams();
+
+  const [mode, setMode] = useState<AppMode>("single");
+
+  // 共通パラメータ（単銘柄・一括で共有）
   const [timeframeId, setTimeframeId] = useState<string>("1d-5y");
   const [featureSet, setFeatureSet] = useState<FeatureSetType>("standard");
 
+  // 単銘柄モード state
+  const [ticker, setTicker] = useState<string>("7203.T");
   const [rawData, setRawData] = useState<AnalyzeResponse | null>(null);
-  const [lastUpdatedAt, setLastUpdatedAt] = useState<string | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
-
   const [customLabels, setCustomLabels] = useState<Record<number, string>>({});
   const [mergeMap, setMergeMap] = useState<Record<number, number>>({});
+
+  // 一括確認モード state
+  const [batchInput, setBatchInput] = useState<string>("3549, 2685, 7729");
+  const [batchData, setBatchData] = useState<BatchAnalyzeResponse | null>(null);
+  const [batchLoading, setBatchLoading] = useState<boolean>(false);
+  const [batchError, setBatchError] = useState<string | null>(null);
+
+  // 共通 UI state
+  const [lastUpdatedAt, setLastUpdatedAt] = useState<string | null>(null);
   const [helpOpen, setHelpOpen] = useState<boolean>(false);
 
-  const abortRef = useRef<AbortController | null>(null);
+  const singleAbortRef = useRef<AbortController | null>(null);
+  const batchAbortRef = useRef<AbortController | null>(null);
 
-  const runAnalysis = useCallback(
+  const runSingleAnalysis = useCallback(
     async (override?: {
       ticker?: string;
       timeframeId?: string;
@@ -55,7 +99,6 @@ export default function HomePage() {
         return;
       }
 
-      // 素入力（7203, 619A 等）が .T 補完された場合は入力欄にも反映
       if (targetTicker !== rawInput) {
         setTicker(targetTicker);
       }
@@ -64,9 +107,9 @@ export default function HomePage() {
         TIMEFRAME_PRESETS.find((t) => t.id === targetTfId) ??
         TIMEFRAME_PRESETS[0];
 
-      abortRef.current?.abort();
+      singleAbortRef.current?.abort();
       const controller = new AbortController();
-      abortRef.current = controller;
+      singleAbortRef.current = controller;
 
       setLoading(true);
       setError(null);
@@ -88,7 +131,6 @@ export default function HomePage() {
         setMergeMap({});
       } catch (err) {
         if ((err as Error).name === "AbortError") return;
-        // エラー時は前回結果と取得時刻をクリアして誤認を防止
         setRawData(null);
         setLastUpdatedAt(null);
         setError(
@@ -103,15 +145,110 @@ export default function HomePage() {
     [ticker, timeframeId, featureSet]
   );
 
-  // 初回アクセス時にデフォルト銘柄（7203.T, 日足5年, 標準）を自動解析
+  const runBatchAnalysis = useCallback(
+    async (override?: {
+      symbolsInput?: string;
+      timeframeId?: string;
+      featureSet?: FeatureSetType;
+    }) => {
+      const targetInput = override?.symbolsInput ?? batchInput;
+      const tickers = parseTickerList(targetInput);
+      const targetTfId = override?.timeframeId ?? timeframeId;
+      const targetFeature = override?.featureSet ?? featureSet;
+
+      if (tickers.length === 0) {
+        setBatchError("銘柄コードを1つ以上入力してください。");
+        setBatchData(null);
+        return;
+      }
+      if (tickers.length > 10) {
+        setBatchError(
+          `一度に解析できる上限（10銘柄）を超えています（現在 ${tickers.length}銘柄）。`
+        );
+        return;
+      }
+
+      const tf =
+        TIMEFRAME_PRESETS.find((t) => t.id === targetTfId) ??
+        TIMEFRAME_PRESETS[0];
+
+      batchAbortRef.current?.abort();
+      const controller = new AbortController();
+      batchAbortRef.current = controller;
+
+      setBatchLoading(true);
+      setBatchError(null);
+
+      try {
+        const result = await analyzeStocksBatch(
+          {
+            tickers,
+            period: tf.period,
+            interval: tf.interval,
+            feature_set: targetFeature,
+          },
+          controller.signal
+        );
+        setBatchData(result);
+        setLastUpdatedAt(formatJstTimestamp(new Date()));
+      } catch (err) {
+        if ((err as Error).name === "AbortError") return;
+        setBatchData(null);
+        setLastUpdatedAt(null);
+        setBatchError(
+          err instanceof Error
+            ? err.message
+            : "一括解析リクエストに失敗しました。"
+        );
+      } finally {
+        setBatchLoading(false);
+      }
+    },
+    [batchInput, timeframeId, featureSet]
+  );
+
+  // 初回マウント時: URLパラメータを解釈して自動解析
   useEffect(() => {
-    void runAnalysis({
-      ticker: "7203.T",
-      timeframeId: "1d-5y",
-      featureSet: "standard",
-    });
+    const modeParam = searchParams.get("mode")?.toLowerCase();
+    const symbolsParam = searchParams.get("symbols");
+    const tickerParam = searchParams.get("ticker");
+    const periodParam = searchParams.get("period");
+    const intervalParam = searchParams.get("interval");
+    const featuresParam =
+      searchParams.get("features") ?? searchParams.get("feature_set");
+
+    const initTfId = resolveTimeframeIdFromParams(periodParam, intervalParam);
+    const initFeature: FeatureSetType =
+      featuresParam?.toLowerCase() === "trend" ? "trend" : "standard";
+
+    setTimeframeId(initTfId);
+    setFeatureSet(initFeature);
+
+    if (modeParam === "batch" || Boolean(symbolsParam)) {
+      const initSymbols = symbolsParam?.trim() || "3549, 2685, 7729";
+      setMode("batch");
+      setBatchInput(initSymbols);
+      void runBatchAnalysis({
+        symbolsInput: initSymbols,
+        timeframeId: initTfId,
+        featureSet: initFeature,
+      });
+    } else {
+      const initTicker = tickerParam?.trim()
+        ? normalizeTickerInput(tickerParam)
+        : "7203.T";
+      setMode("single");
+      setTicker(initTicker);
+      void runSingleAnalysis({
+        ticker: initTicker,
+        timeframeId: initTfId,
+        featureSet: initFeature,
+      });
+    }
+
     return () => {
-      abortRef.current?.abort();
+      singleAbortRef.current?.abort();
+      batchAbortRef.current?.abort();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -133,23 +270,23 @@ export default function HomePage() {
     return displayData.segments[displayData.segments.length - 1];
   }, [displayData]);
 
-  const handleLabelChange = (stateId: number, label: string) => {
-    setCustomLabels((prev) => ({
-      ...prev,
-      [stateId]: label,
-    }));
+  const handleSelectBatchRow = (selectedTicker: string) => {
+    setMode("single");
+    setTicker(selectedTicker);
+    void runSingleAnalysis({
+      ticker: selectedTicker,
+      timeframeId,
+      featureSet,
+    });
   };
 
-  const handleMergeStates = (targetState: number, sourceState: number) => {
-    if (targetState === sourceState) return;
-    setMergeMap((prev) => ({
-      ...prev,
-      [sourceState]: targetState,
-    }));
-  };
-
-  const handleResetMerge = () => {
-    setMergeMap({});
+  const handleSwitchMode = (nextMode: AppMode) => {
+    setMode(nextMode);
+    if (nextMode === "single" && !rawData && !loading) {
+      void runSingleAnalysis();
+    } else if (nextMode === "batch" && !batchData && !batchLoading) {
+      void runBatchAnalysis();
+    }
   };
 
   return (
@@ -170,7 +307,7 @@ export default function HomePage() {
           </div>
         </div>
         <div className="flex items-center gap-3">
-          {displayData && (
+          {mode === "single" && displayData && (
             <div className="text-xs font-mono text-slate-400">
               {displayData.ticker} / {displayData.interval} /{" "}
               {displayData.period} ({displayData.candles.length.toLocaleString()}{" "}
@@ -188,96 +325,154 @@ export default function HomePage() {
         </div>
       </header>
 
-      {/* コントロールバー */}
-      <ControlBar
-        ticker={ticker}
-        displayedTicker={displayData?.ticker}
-        timeframeId={timeframeId}
-        featureSet={featureSet}
-        loading={loading}
-        onTickerChange={setTicker}
-        onTimeframeChange={setTimeframeId}
-        onFeatureSetChange={setFeatureSet}
-        onAnalyze={runAnalysis}
-      />
-
-      {/* エラーアラートバナー */}
-      {error && (
-        <div
-          role="alert"
-          className="flex items-start gap-2.5 rounded-xl border border-rose-500/40 bg-rose-950/50 px-4 py-3 text-sm text-rose-200"
+      {/* モード切替タブ（単銘柄チャート / 一括確認） */}
+      <div
+        role="tablist"
+        aria-label="表示モード切替"
+        className="inline-flex w-full max-w-md rounded-xl border border-slate-800 bg-slate-900/90 p-1 shadow"
+      >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={mode === "single"}
+          onClick={() => handleSwitchMode("single")}
+          className={`flex flex-1 items-center justify-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold transition ${
+            mode === "single"
+              ? "bg-sky-500/20 text-sky-300 ring-1 ring-sky-500/40"
+              : "text-slate-400 hover:text-slate-200"
+          }`}
         >
-          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
-          <span>{error}</span>
-        </div>
-      )}
+          <LineChart className="h-4 w-4" />
+          単銘柄チャート
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={mode === "batch"}
+          onClick={() => handleSwitchMode("batch")}
+          className={`flex flex-1 items-center justify-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold transition ${
+            mode === "batch"
+              ? "bg-sky-500/20 text-sky-300 ring-1 ring-sky-500/40"
+              : "text-slate-400 hover:text-slate-200"
+          }`}
+        >
+          <ListChecks className="h-4 w-4" />
+          一括確認
+        </button>
+      </div>
 
-      {/* 警告バナー */}
-      {displayData && displayData.warnings.length > 0 && (
-        <div className="flex items-start gap-2.5 rounded-xl border border-amber-500/40 bg-amber-950/40 px-4 py-3 text-xs text-amber-200">
-          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
-          <div className="space-y-0.5">
-            {displayData.warnings.map((w, idx) => (
-              <p key={idx}>{w}</p>
-            ))}
-          </div>
-        </div>
-      )}
+      {/* 単銘柄チャートモード */}
+      {mode === "single" && (
+        <>
+          <ControlBar
+            ticker={ticker}
+            displayedTicker={displayData?.ticker}
+            timeframeId={timeframeId}
+            featureSet={featureSet}
+            loading={loading}
+            onTickerChange={setTicker}
+            onTimeframeChange={setTimeframeId}
+            onFeatureSetChange={setFeatureSet}
+            onAnalyze={runSingleAnalysis}
+          />
 
-      {/* 初回ローディング（データ未取得時のみ独立表示） */}
-      {loading && !displayData && (
-        <div className="flex min-h-[420px] items-center justify-center gap-3 rounded-xl border border-slate-800 bg-slate-900/70 text-sm text-sky-300">
-          <Loader2 className="h-5 w-5 animate-spin" />
-          <span>相場レジームを解析中...</span>
-        </div>
-      )}
+          {error && (
+            <div
+              role="alert"
+              className="flex items-start gap-2.5 rounded-xl border border-rose-500/40 bg-rose-950/50 px-4 py-3 text-sm text-rose-200"
+            >
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+              <span>{error}</span>
+            </div>
+          )}
 
-      {/* 解析結果ダッシュボード（再解析中も領域を維持してオーバーレイ表示し画面の跳ねを防止） */}
-      {displayData && (
-        <div className="relative flex flex-col gap-4">
-          {loading && (
-            <div className="absolute inset-0 z-20 flex items-center justify-center rounded-xl bg-slate-950/60 backdrop-blur-[2px]">
-              <div className="flex items-center gap-2.5 rounded-lg border border-sky-500/40 bg-slate-900/95 px-4 py-2.5 text-sm font-medium text-sky-300 shadow-xl">
-                <Loader2 className="h-4 w-4 animate-spin" />
-                <span>相場レジームを解析中...</span>
+          {displayData && displayData.warnings.length > 0 && (
+            <div className="flex items-start gap-2.5 rounded-xl border border-amber-500/40 bg-amber-950/40 px-4 py-3 text-xs text-amber-200">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+              <div className="space-y-0.5">
+                {displayData.warnings.map((w, idx) => (
+                  <p key={idx}>{w}</p>
+                ))}
               </div>
             </div>
           )}
 
-          <CurrentRegimeCard
-            ticker={displayData.ticker}
-            interval={displayData.interval}
-            currentState={displayData.current_state}
-            currentSegment={currentSegment}
-            summary={currentSummary}
-            allSummaries={displayData.summaries}
-            labels={customLabels}
-            totalStates={displayData.summaries.length}
-          />
+          {loading && !displayData && (
+            <div className="flex min-h-[420px] items-center justify-center gap-3 rounded-xl border border-slate-800 bg-slate-900/70 text-sm text-sky-300">
+              <Loader2 className="h-5 w-5 animate-spin" />
+              <span>相場レジームを解析中...</span>
+            </div>
+          )}
 
-          <RegimeChart
-            ticker={displayData.ticker}
-            interval={displayData.interval}
-            candles={displayData.candles}
-            segments={displayData.segments}
-            summaries={displayData.summaries}
-            labels={customLabels}
-          />
+          {displayData && (
+            <div className="relative flex flex-col gap-4">
+              {loading && (
+                <div className="absolute inset-0 z-20 flex items-center justify-center rounded-xl bg-slate-950/60 backdrop-blur-[2px]">
+                  <div className="flex items-center gap-2.5 rounded-lg border border-sky-500/40 bg-slate-900/95 px-4 py-2.5 text-sm font-medium text-sky-300 shadow-xl">
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    <span>相場レジームを解析中...</span>
+                  </div>
+                </div>
+              )}
 
-          <RegimeSummaryTable
-            summaries={displayData.summaries}
-            currentState={displayData.current_state}
-            labels={customLabels}
-            hasMerged={Object.keys(mergeMap).length > 0}
-            onLabelChange={handleLabelChange}
-            onMergeStates={handleMergeStates}
-            onResetMerge={handleResetMerge}
-          />
-        </div>
+              <CurrentRegimeCard
+                ticker={displayData.ticker}
+                interval={displayData.interval}
+                currentState={displayData.current_state}
+                currentSegment={currentSegment}
+                summary={currentSummary}
+                allSummaries={displayData.summaries}
+                labels={customLabels}
+                totalStates={displayData.summaries.length}
+              />
+
+              <RegimeChart
+                ticker={displayData.ticker}
+                interval={displayData.interval}
+                candles={displayData.candles}
+                segments={displayData.segments}
+                summaries={displayData.summaries}
+                labels={customLabels}
+              />
+
+              <RegimeSummaryTable
+                summaries={displayData.summaries}
+                currentState={displayData.current_state}
+                labels={customLabels}
+                hasMerged={Object.keys(mergeMap).length > 0}
+                onLabelChange={(stateId, label) =>
+                  setCustomLabels((prev) => ({ ...prev, [stateId]: label }))
+                }
+                onMergeStates={(target, source) => {
+                  if (target === source) return;
+                  setMergeMap((prev) => ({ ...prev, [source]: target }));
+                }}
+                onResetMerge={() => setMergeMap({})}
+              />
+            </div>
+          )}
+        </>
       )}
 
-      {/* フッター: データ出典・遅延注記・更新時刻・免責表示 */}
-      <footer className="mt-2 flex flex-col gap-1 border-t border-slate-800/80 pt-3 text-[11px] text-slate-500 sm:flex-row sm:items-center sm:justify-between">
+      {/* 一括確認モード */}
+      {mode === "batch" && (
+        <BatchRegimePanel
+          symbolsInput={batchInput}
+          timeframeId={timeframeId}
+          featureSet={featureSet}
+          loading={batchLoading}
+          error={batchError}
+          data={batchData}
+          onSymbolsInputChange={setBatchInput}
+          onTimeframeChange={setTimeframeId}
+          onFeatureSetChange={setFeatureSet}
+          onRunBatch={runBatchAnalysis}
+          onSelectTicker={handleSelectBatchRow}
+        />
+      )}
+
+      {/* フッター: データ出典・遅延注記・更新時刻・免責表示（常時表示） */}
+      <footer className="mt-auto flex flex-col gap-1 border-t border-slate-800/80 pt-3 text-[11px] text-slate-500 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
           <span>
             データ出典: Yahoo Finance (yfinance) ※最大15〜20分程度の遅延がある場合があります
@@ -295,5 +490,20 @@ export default function HomePage() {
 
       <HelpModal open={helpOpen} onClose={() => setHelpOpen(false)} />
     </main>
+  );
+}
+
+export default function HomePage() {
+  return (
+    <Suspense
+      fallback={
+        <main className="mx-auto flex min-h-screen max-w-7xl items-center justify-center px-4 text-sm text-sky-300">
+          <Loader2 className="mr-2 h-5 w-5 animate-spin" />
+          読み込み中...
+        </main>
+      }
+    >
+      <DashboardContent />
+    </Suspense>
   );
 }

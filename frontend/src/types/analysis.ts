@@ -48,3 +48,34 @@ export interface AnalyzeResponse {
   current_state: number;
   summaries: StateSummary[];
 }
+
+export interface BatchAnalyzeRequest {
+  tickers: string[];
+  period: PeriodType;
+  interval: IntervalType;
+  feature_set: FeatureSetType;
+}
+
+export interface BatchTickerResult {
+  ticker: string;
+  status: "ok" | "error";
+  error?: string | null;
+  total_bars?: number | null;
+  total_states?: number | null;
+  current_state?: number | null;
+  current_segment_start?: TimeValue | null;
+  current_segment_bars?: number | null;
+  avg_return_pct?: number | null;
+  volatility_pct?: number | null;
+  weighted_volatility_pct?: number | null;
+  win_rate_pct?: number | null;
+  appearance_ratio_pct?: number | null;
+  warnings: string[];
+}
+
+export interface BatchAnalyzeResponse {
+  period: PeriodType;
+  interval: IntervalType;
+  feature_set: FeatureSetType;
+  results: BatchTickerResult[];
+}

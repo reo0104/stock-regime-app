@@ -114,3 +114,45 @@ def test_analyze_hourly_invalid_period_returns_422(client: TestClient):
         },
     )
     assert res.status_code == 422
+
+
+def test_analyze_batch_partial_failure_and_dedup(client: TestClient):
+    res = client.post(
+        "/api/analyze/batch",
+        json={
+            "tickers": ["3549", "2685", "7729", "3549.T", "INVALID_9999"],
+            "period": "5y",
+            "interval": "1d",
+            "feature_set": "standard",
+        },
+    )
+    assert res.status_code == 200, res.text
+    data = res.json()
+    results = data["results"]
+    # 3549 と 3549.T は重複除去され、入力順で4件返却されること
+    assert [r["ticker"] for r in results] == [
+        "3549.T",
+        "2685.T",
+        "7729.T",
+        "INVALID_9999",
+    ]
+    for ok_item in results[:3]:
+        assert ok_item["status"] == "ok"
+        assert ok_item["total_bars"] >= 50
+        assert ok_item["current_segment_bars"] >= 1
+        assert ok_item["appearance_ratio_pct"] > 0
+    assert results[3]["status"] == "error"
+    assert results[3]["error"]
+
+
+def test_analyze_batch_over_limit_returns_422(client: TestClient):
+    res = client.post(
+        "/api/analyze/batch",
+        json={
+            "tickers": [f"{7000 + i}" for i in range(11)],
+            "period": "5y",
+            "interval": "1d",
+            "feature_set": "standard",
+        },
+    )
+    assert res.status_code == 422
