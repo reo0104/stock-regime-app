@@ -396,7 +396,7 @@ export function RegimeChart({
             );
           })}
           <span className="text-[11px] text-slate-500">
-            ※色は状態識別用（売買シグナルではありません）
+            ※色・State番号の意味は銘柄・期間・特徴量ごとに毎回変わるため比較不可（売買シグナルではありません）
           </span>
         </div>
 

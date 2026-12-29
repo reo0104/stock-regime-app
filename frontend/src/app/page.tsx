@@ -51,6 +51,7 @@ export default function HomePage() {
       if (!targetTicker) {
         setError("銘柄コードを入力してください。");
         setRawData(null);
+        setLastUpdatedAt(null);
         return;
       }
 
@@ -87,8 +88,9 @@ export default function HomePage() {
         setMergeMap({});
       } catch (err) {
         if ((err as Error).name === "AbortError") return;
-        // エラー時は前回結果をクリアして誤認を防止
+        // エラー時は前回結果と取得時刻をクリアして誤認を防止
         setRawData(null);
+        setLastUpdatedAt(null);
         setError(
           err instanceof Error
             ? err.message
