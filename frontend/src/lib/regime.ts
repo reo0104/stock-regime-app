@@ -111,6 +111,50 @@ export function normalizeTickerInput(raw: string): string {
   return cleaned;
 }
 
+/** カンマ・空白・改行区切りの複数銘柄入力をパースし、.T補完と重複除去を行う（入力順維持） */
+export function parseTickerList(input: string): string[] {
+  const tokens = input
+    .split(/[\s,、，\n\r]+/)
+    .map((t) => normalizeTickerInput(t))
+    .filter(Boolean);
+  return Array.from(new Set(tokens));
+}
+
+export function describeBatchRegime(
+  avgReturnPct: number,
+  volatilityPct: number,
+  weightedVolPct: number,
+  totalStates: number
+): { label: string; trendRank: number } {
+  let trendLabel = "横ばい";
+  let trendRank = 2;
+  if (avgReturnPct >= 0.08) {
+    trendLabel = "上昇傾向";
+    trendRank = 0;
+  } else if (avgReturnPct > 0.02) {
+    trendLabel = "緩やか上昇";
+    trendRank = 1;
+  } else if (avgReturnPct <= -0.05) {
+    trendLabel = "下落傾向";
+    trendRank = 4;
+  } else if (avgReturnPct < -0.02) {
+    trendLabel = "弱含み";
+    trendRank = 3;
+  }
+
+  if (totalStates <= 1 || weightedVolPct <= 0) {
+    return { label: trendLabel, trendRank };
+  }
+
+  if (volatilityPct >= weightedVolPct * 1.12) {
+    return { label: `${trendLabel}・高ボラ`, trendRank };
+  }
+  if (volatilityPct <= weightedVolPct * 0.88) {
+    return { label: `${trendLabel}・低ボラ`, trendRank };
+  }
+  return { label: trendLabel, trendRank };
+}
+
 export function getRegimeColor(stateId: number): RegimeColor {
   const index =
     ((stateId % REGIME_PALETTE.length) + REGIME_PALETTE.length) %

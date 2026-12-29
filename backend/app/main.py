@@ -4,9 +4,19 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.analyzer import AnalysisError, analyze_ticker, warmup_tshue
+from app.analyzer import (
+    AnalysisError,
+    analyze_ticker,
+    analyze_tickers_batch,
+    warmup_tshue,
+)
 from app.config import get_allowed_origins
-from app.schemas import AnalyzeRequest, AnalyzeResponse
+from app.schemas import (
+    AnalyzeRequest,
+    AnalyzeResponse,
+    BatchAnalyzeRequest,
+    BatchAnalyzeResponse,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -62,3 +72,13 @@ def analyze(request: AnalyzeRequest) -> AnalyzeResponse:
             status_code=500,
             detail=f"解析処理中に予期しないエラーが発生しました: {exc}",
         ) from exc
+
+
+@app.post("/api/analyze/batch", response_model=BatchAnalyzeResponse)
+def analyze_batch(request: BatchAnalyzeRequest) -> BatchAnalyzeResponse:
+    return analyze_tickers_batch(
+        tickers=request.tickers,
+        period=request.period,
+        interval=request.interval,
+        feature_set=request.feature_set,
+    )
