@@ -83,7 +83,24 @@ def test_analyze_invalid_ticker_returns_400(client: TestClient):
     assert res.status_code == 400
     body = res.json()
     assert "detail" in body
-    assert len(body["detail"]) > 0
+    assert ".T" in body["detail"]
+
+
+def test_analyze_bare_japanese_ticker_auto_completes_dot_t(client: TestClient):
+    res = client.post(
+        "/api/analyze",
+        json={
+            "ticker": "7203",
+            "period": "5y",
+            "interval": "1d",
+            "feature_set": "standard",
+        },
+    )
+    assert res.status_code == 200, res.text
+    data = res.json()
+    assert data["ticker"] == "7203.T"
+    assert len(data["candles"]) >= 50
+    assert len(data["summaries"]) >= 2
 
 
 def test_analyze_hourly_invalid_period_returns_422(client: TestClient):

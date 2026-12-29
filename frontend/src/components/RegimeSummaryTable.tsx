@@ -3,7 +3,7 @@
 import React, { useState } from "react";
 import { GitMerge, RotateCcw, Table2 } from "lucide-react";
 import type { StateSummary } from "@/types/analysis";
-import { getRegimeColor } from "@/lib/regime";
+import { describeStateRegime, getRegimeColor } from "@/lib/regime";
 
 interface RegimeSummaryTableProps {
   summaries: StateSummary[];
@@ -53,7 +53,7 @@ export function RegimeSummaryTable({
   return (
     <div className="rounded-xl border border-slate-800 bg-slate-900/80 p-4 shadow-lg">
       <div className="mb-3 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <Table2 className="h-4 w-4 text-sky-400" />
           <h2 className="text-sm font-semibold text-slate-100">
             状態別統計サマリー
@@ -92,12 +92,19 @@ export function RegimeSummaryTable({
         </div>
       </div>
 
-      <div className="overflow-x-auto">
-        <table className="w-full min-w-[720px] border-collapse text-left text-xs">
-          <thead>
+      {/* モバイル向け横スクロール案内 */}
+      <div className="mb-2 flex items-center justify-end text-[11px] text-sky-300/80 md:hidden">
+        <span>← 左右にスクロールして全項目を表示 →</span>
+      </div>
+
+      <div className="overflow-x-auto rounded-lg border border-slate-800/70">
+        <table className="w-full min-w-[760px] border-collapse text-left text-xs">
+          <thead className="bg-slate-950/60">
             <tr className="border-b border-slate-800 text-slate-400">
               <th className="w-10 px-2 py-2.5 text-center">選択</th>
-              <th className="px-3 py-2.5">状態</th>
+              <th className="sticky left-0 z-10 bg-slate-950/95 px-3 py-2.5">
+                状態・自動傾向
+              </th>
               <th className="px-3 py-2.5">カスタムラベル（編集可）</th>
               <th className="px-3 py-2.5 text-right">出現回数</th>
               <th className="px-3 py-2.5 text-right">合計本数</th>
@@ -111,14 +118,13 @@ export function RegimeSummaryTable({
               const color = getRegimeColor(item.state);
               const isSelected = selectedStates.includes(item.state);
               const isCurrent = item.state === currentState;
+              const autoDesc = describeStateRegime(item, summaries);
 
               return (
                 <tr
                   key={item.state}
                   className={`transition ${
-                    isSelected
-                      ? "bg-sky-500/10"
-                      : "hover:bg-slate-800/40"
+                    isSelected ? "bg-sky-500/10" : "hover:bg-slate-800/40"
                   }`}
                 >
                   <td className="px-2 py-2.5 text-center">
@@ -130,8 +136,8 @@ export function RegimeSummaryTable({
                       className="h-4 w-4 cursor-pointer rounded border-slate-600 bg-slate-900 accent-sky-500"
                     />
                   </td>
-                  <td className="px-3 py-2.5">
-                    <div className="flex items-center gap-2">
+                  <td className="sticky left-0 z-10 bg-slate-900/95 px-3 py-2.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
                       <span
                         className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-semibold"
                         style={{
@@ -145,6 +151,9 @@ export function RegimeSummaryTable({
                           style={{ backgroundColor: color.dot }}
                         />
                         State {item.state}
+                      </span>
+                      <span className="text-[11px] text-slate-400">
+                        {autoDesc}
                       </span>
                       {isCurrent && (
                         <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-300">
@@ -161,7 +170,7 @@ export function RegimeSummaryTable({
                       onChange={(e) =>
                         onLabelChange(item.state, e.target.value)
                       }
-                      placeholder="例: 静かなレンジ / 上昇トレンド"
+                      placeholder={`例: ${autoDesc}`}
                       className="w-full max-w-[240px] rounded-md border border-slate-700/80 bg-slate-950/80 px-2.5 py-1 text-xs text-slate-100 placeholder-slate-500 focus:border-sky-500 focus:outline-none focus:ring-1 focus:ring-sky-500"
                     />
                   </td>

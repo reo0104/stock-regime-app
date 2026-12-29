@@ -14,7 +14,11 @@ import { HelpModal } from "@/components/HelpModal";
 import { RegimeChart } from "@/components/RegimeChart";
 import { RegimeSummaryTable } from "@/components/RegimeSummaryTable";
 import { analyzeStock } from "@/lib/api";
-import { applyStateMergeMap } from "@/lib/regime";
+import {
+  applyStateMergeMap,
+  formatJstTimestamp,
+  normalizeTickerInput,
+} from "@/lib/regime";
 import type { AnalyzeResponse, FeatureSetType } from "@/types/analysis";
 
 export default function HomePage() {
@@ -23,6 +27,7 @@ export default function HomePage() {
   const [featureSet, setFeatureSet] = useState<FeatureSetType>("standard");
 
   const [rawData, setRawData] = useState<AnalyzeResponse | null>(null);
+  const [lastUpdatedAt, setLastUpdatedAt] = useState<string | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -38,13 +43,20 @@ export default function HomePage() {
       timeframeId?: string;
       featureSet?: FeatureSetType;
     }) => {
-      const targetTicker = (override?.ticker ?? ticker).trim();
+      const rawInput = (override?.ticker ?? ticker).trim();
+      const targetTicker = normalizeTickerInput(rawInput);
       const targetTfId = override?.timeframeId ?? timeframeId;
       const targetFeature = override?.featureSet ?? featureSet;
 
       if (!targetTicker) {
         setError("銘柄コードを入力してください。");
+        setRawData(null);
         return;
+      }
+
+      // 素入力（7203, 619A 等）が .T 補完された場合は入力欄にも反映
+      if (targetTicker !== rawInput) {
+        setTicker(targetTicker);
       }
 
       const tf =
@@ -69,10 +81,14 @@ export default function HomePage() {
           controller.signal
         );
         setRawData(result);
+        setTicker(result.ticker);
+        setLastUpdatedAt(formatJstTimestamp(new Date()));
         setCustomLabels({});
         setMergeMap({});
       } catch (err) {
         if ((err as Error).name === "AbortError") return;
+        // エラー時は前回結果をクリアして誤認を防止
+        setRawData(null);
         setError(
           err instanceof Error
             ? err.message
@@ -110,6 +126,11 @@ export default function HomePage() {
     );
   }, [displayData]);
 
+  const currentSegment = useMemo(() => {
+    if (!displayData || displayData.segments.length === 0) return undefined;
+    return displayData.segments[displayData.segments.length - 1];
+  }, [displayData]);
+
   const handleLabelChange = (stateId: number, label: string) => {
     setCustomLabels((prev) => ({
       ...prev,
@@ -132,7 +153,7 @@ export default function HomePage() {
   return (
     <main className="mx-auto flex min-h-screen max-w-7xl flex-col gap-4 px-4 py-5 sm:px-6 lg:px-8">
       {/* ヘッダー */}
-      <header className="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
+      <header className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex items-center gap-2.5">
           <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-sky-500/20 text-sky-400 ring-1 ring-sky-500/40">
             <BarChart3 className="h-5 w-5" />
@@ -168,6 +189,7 @@ export default function HomePage() {
       {/* コントロールバー */}
       <ControlBar
         ticker={ticker}
+        displayedTicker={displayData?.ticker}
         timeframeId={timeframeId}
         featureSet={featureSet}
         loading={loading}
@@ -200,21 +222,33 @@ export default function HomePage() {
         </div>
       )}
 
-      {/* ローディング表示 */}
-      {loading && (
-        <div className="flex items-center justify-center gap-3 rounded-xl border border-slate-800 bg-slate-900/70 py-10 text-sm text-sky-300">
+      {/* 初回ローディング（データ未取得時のみ独立表示） */}
+      {loading && !displayData && (
+        <div className="flex min-h-[420px] items-center justify-center gap-3 rounded-xl border border-slate-800 bg-slate-900/70 text-sm text-sky-300">
           <Loader2 className="h-5 w-5 animate-spin" />
           <span>相場レジームを解析中...</span>
         </div>
       )}
 
-      {/* 解析結果ダッシュボード */}
-      {displayData && !loading && (
-        <>
+      {/* 解析結果ダッシュボード（再解析中も領域を維持してオーバーレイ表示し画面の跳ねを防止） */}
+      {displayData && (
+        <div className="relative flex flex-col gap-4">
+          {loading && (
+            <div className="absolute inset-0 z-20 flex items-center justify-center rounded-xl bg-slate-950/60 backdrop-blur-[2px]">
+              <div className="flex items-center gap-2.5 rounded-lg border border-sky-500/40 bg-slate-900/95 px-4 py-2.5 text-sm font-medium text-sky-300 shadow-xl">
+                <Loader2 className="h-4 w-4 animate-spin" />
+                <span>相場レジームを解析中...</span>
+              </div>
+            </div>
+          )}
+
           <CurrentRegimeCard
             ticker={displayData.ticker}
+            interval={displayData.interval}
             currentState={displayData.current_state}
+            currentSegment={currentSegment}
             summary={currentSummary}
+            allSummaries={displayData.summaries}
             labels={customLabels}
             totalStates={displayData.summaries.length}
           />
@@ -224,6 +258,7 @@ export default function HomePage() {
             interval={displayData.interval}
             candles={displayData.candles}
             segments={displayData.segments}
+            summaries={displayData.summaries}
             labels={customLabels}
           />
 
@@ -236,8 +271,26 @@ export default function HomePage() {
             onMergeStates={handleMergeStates}
             onResetMerge={handleResetMerge}
           />
-        </>
+        </div>
       )}
+
+      {/* フッター: データ出典・遅延注記・更新時刻・免責表示 */}
+      <footer className="mt-2 flex flex-col gap-1 border-t border-slate-800/80 pt-3 text-[11px] text-slate-500 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          <span>
+            データ出典: Yahoo Finance (yfinance) ※最大15〜20分程度の遅延がある場合があります
+          </span>
+          {lastUpdatedAt && (
+            <span className="font-mono text-slate-400">
+              最終取得: {lastUpdatedAt}
+            </span>
+          )}
+        </div>
+        <span>
+          ※ 本ツールは統計的セグメンテーションによる可視化であり、投資助言・売買推奨ではありません。
+        </span>
+      </footer>
+
       <HelpModal open={helpOpen} onClose={() => setHelpOpen(false)} />
     </main>
   );

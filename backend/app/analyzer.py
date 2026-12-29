@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+import re
 from typing import List, Tuple
 
 import numpy as np
@@ -32,6 +33,19 @@ from app.schemas import (
     StateSummary,
     TimeValue,
 )
+
+
+JST = timezone(timedelta(hours=9))
+# 日本株コード（4桁数字 または 2024年以降の数字始まり4文字英数字: 例 7203, 3549, 619A）
+JP_BARE_TICKER_RE = re.compile(r"^[0-9][0-9A-Za-z]{3}$")
+
+
+def normalize_ticker(raw_ticker: str) -> str:
+    """日本株の素コード（例: 7203, 619A）に自動で .T を補完する。"""
+    cleaned = raw_ticker.strip().upper()
+    if JP_BARE_TICKER_RE.match(cleaned):
+        return f"{cleaned}.T"
+    return cleaned
 
 
 class AnalysisError(Exception):
@@ -78,8 +92,13 @@ def _fetch_ohlcv(ticker: str, period: PeriodType, interval: IntervalType) -> pd.
         raise AnalysisError(f"銘柄 '{ticker}' のデータ取得に失敗しました: {exc}") from exc
 
     if raw is None or raw.empty:
+        hint = (
+            ""
+            if ticker.upper().endswith(".T")
+            else "（日本株の場合は 7203.T や 619A.T のように末尾に .T を付けてお試しください）"
+        )
         raise AnalysisError(
-            f"銘柄 '{ticker}' の株価データを取得できませんでした。銘柄コードが正しいか確認してください。"
+            f"銘柄 '{ticker}' の株価データを取得できませんでした。銘柄コードが正しいか確認してください。{hint}"
         )
 
     df = _flatten_ohlcv_columns(raw)
@@ -173,9 +192,9 @@ def _format_time(ts: pd.Timestamp, interval: IntervalType) -> TimeValue:
 def _format_period_label(start: TimeValue, end: TimeValue, interval: IntervalType) -> str:
     if interval == "1d":
         return f"{start} ~ {end}"
-    s_dt = datetime.fromtimestamp(int(start), tz=timezone.utc).strftime("%Y-%m-%d %H:%M")
-    e_dt = datetime.fromtimestamp(int(end), tz=timezone.utc).strftime("%Y-%m-%d %H:%M")
-    return f"{s_dt} ~ {e_dt}"
+    s_dt = datetime.fromtimestamp(int(start), tz=JST).strftime("%Y-%m-%d %H:%M")
+    e_dt = datetime.fromtimestamp(int(end), tz=JST).strftime("%Y-%m-%d %H:%M")
+    return f"{s_dt} ~ {e_dt} JST"
 
 
 def _segment_with_hue(X: np.ndarray) -> List[int]:
@@ -226,7 +245,8 @@ def analyze_ticker(
     interval: IntervalType,
     feature_set: FeatureSetType,
 ) -> AnalyzeResponse:
-    df = _fetch_ohlcv(ticker, period, interval)
+    normalized_ticker = normalize_ticker(ticker)
+    df = _fetch_ohlcv(normalized_ticker, period, interval)
     warnings: List[str] = []
 
     aligned_df, X, aligned_ret = _build_features(df, feature_set)
@@ -310,7 +330,7 @@ def analyze_ticker(
         )
 
     return AnalyzeResponse(
-        ticker=ticker,
+        ticker=normalized_ticker,
         period=period,
         interval=interval,
         feature_set=feature_set,
