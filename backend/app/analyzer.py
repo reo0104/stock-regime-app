@@ -252,7 +252,9 @@ def analyze_ticker(
     aligned_df, X, aligned_ret = _build_features(df, feature_set)
 
     if len(aligned_df) < WARN_THRESHOLD_BARS:
-        warnings.append("データ点数が少ないため分割が不安定になる可能性があります")
+        warnings.append(
+            f"データ点数が少ないため分割が不安定になる可能性があります（現在 {len(aligned_df)} 本 / 推奨 {WARN_THRESHOLD_BARS} 本以上。統計値は参考程度にご覧ください）"
+        )
 
     labels = _segment_with_hue(X)
 
