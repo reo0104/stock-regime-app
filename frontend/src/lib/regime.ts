@@ -100,6 +100,17 @@ export const REGIME_PALETTE: RegimeColor[] = [
   },
 ];
 
+const JP_BARE_TICKER_RE = /^[0-9][0-9A-Za-z]{3}$/;
+
+/** 日本株の素コード（例: 7203, 3549, 619A）に自動で .T を補完する */
+export function normalizeTickerInput(raw: string): string {
+  const cleaned = raw.trim().toUpperCase();
+  if (JP_BARE_TICKER_RE.test(cleaned)) {
+    return `${cleaned}.T`;
+  }
+  return cleaned;
+}
+
 export function getRegimeColor(stateId: number): RegimeColor {
   const index =
     ((stateId % REGIME_PALETTE.length) + REGIME_PALETTE.length) %
@@ -118,17 +129,75 @@ export function getStateDisplayName(
   return `State ${stateId}`;
 }
 
-export function formatTimeValue(time: TimeValue, interval: IntervalType): string {
+/**
+ * 平均リターンと相対ボラティリティから状態の傾向を一言で自動要約する。
+ */
+export function describeStateRegime(
+  summary: StateSummary,
+  allSummaries: StateSummary[]
+): string {
+  let trendLabel = "横ばい";
+  if (summary.avg_return_pct >= 0.08) {
+    trendLabel = "上昇傾向";
+  } else if (summary.avg_return_pct <= -0.05) {
+    trendLabel = "下落傾向";
+  } else if (summary.avg_return_pct > 0.02) {
+    trendLabel = "緩やか上昇";
+  } else if (summary.avg_return_pct < -0.02) {
+    trendLabel = "弱含み";
+  }
+
+  if (allSummaries.length <= 1) {
+    return trendLabel;
+  }
+
+  const totalBars = allSummaries.reduce((acc, s) => acc + s.total_bars, 0);
+  const weightedVol =
+    totalBars > 0
+      ? allSummaries.reduce((acc, s) => acc + s.volatility_pct * s.total_bars, 0) /
+        totalBars
+      : summary.volatility_pct;
+
+  if (weightedVol > 0) {
+    if (summary.volatility_pct >= weightedVol * 1.12) {
+      return `${trendLabel}・高ボラ`;
+    }
+    if (summary.volatility_pct <= weightedVol * 0.88) {
+      return `${trendLabel}・低ボラ`;
+    }
+  }
+  return trendLabel;
+}
+
+/**
+ * 1h 足は JST (UTC+9) 表記でフォーマットする。
+ */
+export function formatTimeValue(
+  time: TimeValue,
+  interval: IntervalType
+): string {
   if (interval === "1d" || typeof time === "string") {
     return String(time);
   }
-  const d = new Date(time * 1000);
+  const jstMs = (Number(time) + 9 * 3600) * 1000;
+  const d = new Date(jstMs);
   const yyyy = d.getUTCFullYear();
   const mm = String(d.getUTCMonth() + 1).padStart(2, "0");
   const dd = String(d.getUTCDate()).padStart(2, "0");
   const hh = String(d.getUTCHours()).padStart(2, "0");
   const min = String(d.getUTCMinutes()).padStart(2, "0");
-  return `${yyyy}-${mm}-${dd} ${hh}:${min}`;
+  return `${yyyy}-${mm}-${dd} ${hh}:${min} JST`;
+}
+
+export function formatJstTimestamp(date: Date): string {
+  const jst = new Date(date.getTime() + 9 * 3600 * 1000);
+  const yyyy = jst.getUTCFullYear();
+  const mm = String(jst.getUTCMonth() + 1).padStart(2, "0");
+  const dd = String(jst.getUTCDate()).padStart(2, "0");
+  const hh = String(jst.getUTCHours()).padStart(2, "0");
+  const min = String(jst.getUTCMinutes()).padStart(2, "0");
+  const sec = String(jst.getUTCSeconds()).padStart(2, "0");
+  return `${yyyy}/${mm}/${dd} ${hh}:${min}:${sec} JST`;
 }
 
 /**
@@ -183,7 +252,6 @@ export function applyStateMergeMap(
     (a, b) => a - b
   );
 
-  // 各バーの単純リターン(%)を算出
   const barReturns: number[] = candles.map((c, idx) => {
     if (idx === 0) {
       return c.open > 0 ? ((c.close - c.open) / c.open) * 100 : 0;
