@@ -1,9 +1,16 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AlertCircle, AlertTriangle, BarChart3, Loader2 } from "lucide-react";
+import {
+  AlertCircle,
+  AlertTriangle,
+  BarChart3,
+  HelpCircle,
+  Loader2,
+} from "lucide-react";
 import { ControlBar, TIMEFRAME_PRESETS } from "@/components/ControlBar";
 import { CurrentRegimeCard } from "@/components/CurrentRegimeCard";
+import { HelpModal } from "@/components/HelpModal";
 import { RegimeChart } from "@/components/RegimeChart";
 import { RegimeSummaryTable } from "@/components/RegimeSummaryTable";
 import { analyzeStock } from "@/lib/api";
@@ -21,6 +28,7 @@ export default function HomePage() {
 
   const [customLabels, setCustomLabels] = useState<Record<number, string>>({});
   const [mergeMap, setMergeMap] = useState<Record<number, number>>({});
+  const [helpOpen, setHelpOpen] = useState<boolean>(false);
 
   const abortRef = useRef<AbortController | null>(null);
 
@@ -138,12 +146,23 @@ export default function HomePage() {
             </p>
           </div>
         </div>
-        {displayData && (
-          <div className="text-xs font-mono text-slate-400">
-            {displayData.ticker} / {displayData.interval} / {displayData.period}{" "}
-            ({displayData.candles.length.toLocaleString()} bars)
-          </div>
-        )}
+        <div className="flex items-center gap-3">
+          {displayData && (
+            <div className="text-xs font-mono text-slate-400">
+              {displayData.ticker} / {displayData.interval} /{" "}
+              {displayData.period} ({displayData.candles.length.toLocaleString()}{" "}
+              bars)
+            </div>
+          )}
+          <button
+            type="button"
+            onClick={() => setHelpOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700/80 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:border-sky-500/50 hover:bg-slate-800 hover:text-sky-300"
+          >
+            <HelpCircle className="h-4 w-4 text-sky-400" />
+            <span>使い方</span>
+          </button>
+        </div>
       </header>
 
       {/* コントロールバー */}
@@ -219,6 +238,7 @@ export default function HomePage() {
           />
         </>
       )}
+      <HelpModal open={helpOpen} onClose={() => setHelpOpen(false)} />
     </main>
   );
 }
