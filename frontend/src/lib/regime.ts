@@ -1,0 +1,245 @@
+import type {
+  AnalyzeResponse,
+  CandlePoint,
+  IntervalType,
+  SegmentInfo,
+  StateSummary,
+  TimeValue,
+} from "@/types/analysis";
+
+export interface RegimeColor {
+  bg: string; // チャート背景帯用の半透明RGBA
+  volume: string; // 出来高ヒストグラム用
+  badgeBg: string; // バッジ背景
+  badgeBorder: string; // バッジ枠線
+  dot: string; // ソリッドアクセント色
+  text: string; // テキスト色
+}
+
+/** 最低10色の固定カラーパレット（循環利用） */
+export const REGIME_PALETTE: RegimeColor[] = [
+  {
+    bg: "rgba(56, 189, 248, 0.14)",
+    volume: "rgba(56, 189, 248, 0.45)",
+    badgeBg: "rgba(56, 189, 248, 0.18)",
+    badgeBorder: "rgba(56, 189, 248, 0.5)",
+    dot: "#38bdf8",
+    text: "#7dd3fc",
+  },
+  {
+    bg: "rgba(52, 211, 153, 0.14)",
+    volume: "rgba(52, 211, 153, 0.45)",
+    badgeBg: "rgba(52, 211, 153, 0.18)",
+    badgeBorder: "rgba(52, 211, 153, 0.5)",
+    dot: "#34d399",
+    text: "#6ee7b7",
+  },
+  {
+    bg: "rgba(251, 146, 60, 0.15)",
+    volume: "rgba(251, 146, 60, 0.45)",
+    badgeBg: "rgba(251, 146, 60, 0.18)",
+    badgeBorder: "rgba(251, 146, 60, 0.5)",
+    dot: "#fb923c",
+    text: "#fdba74",
+  },
+  {
+    bg: "rgba(192, 132, 252, 0.15)",
+    volume: "rgba(192, 132, 252, 0.45)",
+    badgeBg: "rgba(192, 132, 252, 0.18)",
+    badgeBorder: "rgba(192, 132, 252, 0.5)",
+    dot: "#c084fc",
+    text: "#d8b4fe",
+  },
+  {
+    bg: "rgba(244, 114, 182, 0.15)",
+    volume: "rgba(244, 114, 182, 0.45)",
+    badgeBg: "rgba(244, 114, 182, 0.18)",
+    badgeBorder: "rgba(244, 114, 182, 0.5)",
+    dot: "#f472b6",
+    text: "#f9a8d4",
+  },
+  {
+    bg: "rgba(250, 204, 21, 0.14)",
+    volume: "rgba(250, 204, 21, 0.45)",
+    badgeBg: "rgba(250, 204, 21, 0.18)",
+    badgeBorder: "rgba(250, 204, 21, 0.5)",
+    dot: "#facc15",
+    text: "#fde047",
+  },
+  {
+    bg: "rgba(248, 113, 113, 0.15)",
+    volume: "rgba(248, 113, 113, 0.45)",
+    badgeBg: "rgba(248, 113, 113, 0.18)",
+    badgeBorder: "rgba(248, 113, 113, 0.5)",
+    dot: "#f87171",
+    text: "#fca5a5",
+  },
+  {
+    bg: "rgba(45, 212, 191, 0.14)",
+    volume: "rgba(45, 212, 191, 0.45)",
+    badgeBg: "rgba(45, 212, 191, 0.18)",
+    badgeBorder: "rgba(45, 212, 191, 0.5)",
+    dot: "#2dd4bf",
+    text: "#5eead4",
+  },
+  {
+    bg: "rgba(129, 140, 248, 0.15)",
+    volume: "rgba(129, 140, 248, 0.45)",
+    badgeBg: "rgba(129, 140, 248, 0.18)",
+    badgeBorder: "rgba(129, 140, 248, 0.5)",
+    dot: "#818cf8",
+    text: "#a5b4fc",
+  },
+  {
+    bg: "rgba(163, 230, 53, 0.14)",
+    volume: "rgba(163, 230, 53, 0.45)",
+    badgeBg: "rgba(163, 230, 53, 0.18)",
+    badgeBorder: "rgba(163, 230, 53, 0.5)",
+    dot: "#a3e635",
+    text: "#bef264",
+  },
+];
+
+export function getRegimeColor(stateId: number): RegimeColor {
+  const index =
+    ((stateId % REGIME_PALETTE.length) + REGIME_PALETTE.length) %
+    REGIME_PALETTE.length;
+  return REGIME_PALETTE[index];
+}
+
+export function getStateDisplayName(
+  stateId: number,
+  labels: Record<number, string>
+): string {
+  const custom = labels[stateId]?.trim();
+  if (custom) {
+    return `${custom} (State ${stateId})`;
+  }
+  return `State ${stateId}`;
+}
+
+export function formatTimeValue(time: TimeValue, interval: IntervalType): string {
+  if (interval === "1d" || typeof time === "string") {
+    return String(time);
+  }
+  const d = new Date(time * 1000);
+  const yyyy = d.getUTCFullYear();
+  const mm = String(d.getUTCMonth() + 1).padStart(2, "0");
+  const dd = String(d.getUTCDate()).padStart(2, "0");
+  const hh = String(d.getUTCHours()).padStart(2, "0");
+  const min = String(d.getUTCMinutes()).padStart(2, "0");
+  return `${yyyy}-${mm}-${dd} ${hh}:${min}`;
+}
+
+/**
+ * 状態マージマップを適用し、candles / segments / summaries / current_state をクライアント側で再集計する。
+ */
+export function applyStateMergeMap(
+  raw: AnalyzeResponse,
+  mergeMap: Record<number, number>
+): AnalyzeResponse {
+  const resolveState = (s: number): number => {
+    let curr = s;
+    const visited = new Set<number>();
+    while (curr in mergeMap && !visited.has(curr)) {
+      visited.add(curr);
+      curr = mergeMap[curr];
+    }
+    return curr;
+  };
+
+  if (Object.keys(mergeMap).length === 0) {
+    return raw;
+  }
+
+  const candles: CandlePoint[] = raw.candles.map((c) => ({
+    ...c,
+    state: resolveState(c.state),
+  }));
+
+  const segments: SegmentInfo[] = [];
+  if (candles.length > 0) {
+    let startIdx = 0;
+    for (let i = 1; i < candles.length; i++) {
+      if (candles[i].state !== candles[startIdx].state) {
+        segments.push({
+          start_time: candles[startIdx].time,
+          end_time: candles[i - 1].time,
+          state: candles[startIdx].state,
+          bars: i - startIdx,
+        });
+        startIdx = i;
+      }
+    }
+    segments.push({
+      start_time: candles[startIdx].time,
+      end_time: candles[candles.length - 1].time,
+      state: candles[startIdx].state,
+      bars: candles.length - startIdx,
+    });
+  }
+
+  const uniqueStates = Array.from(new Set(candles.map((c) => c.state))).sort(
+    (a, b) => a - b
+  );
+
+  // 各バーの単純リターン(%)を算出
+  const barReturns: number[] = candles.map((c, idx) => {
+    if (idx === 0) {
+      return c.open > 0 ? ((c.close - c.open) / c.open) * 100 : 0;
+    }
+    const prev = candles[idx - 1].close;
+    return prev > 0 ? ((c.close - prev) / prev) * 100 : 0;
+  });
+
+  const summaries: StateSummary[] = uniqueStates.map((stateId) => {
+    const rets: number[] = [];
+    for (let i = 0; i < candles.length; i++) {
+      if (candles[i].state === stateId) {
+        rets.push(barReturns[i]);
+      }
+    }
+
+    const totalBars = rets.length;
+    const avg =
+      totalBars > 0 ? rets.reduce((acc, v) => acc + v, 0) / totalBars : 0;
+    const variance =
+      totalBars > 1
+        ? rets.reduce((acc, v) => acc + (v - avg) ** 2, 0) / (totalBars - 1)
+        : 0;
+    const vol = Math.sqrt(variance);
+    const wins = rets.filter((v) => v > 0).length;
+    const winRate = totalBars > 0 ? (wins / totalBars) * 100 : 0;
+
+    const stateSegments = segments.filter((seg) => seg.state === stateId);
+    const recentPeriods = stateSegments
+      .slice(-5)
+      .reverse()
+      .map(
+        (seg) =>
+          `${formatTimeValue(seg.start_time, raw.interval)} ~ ${formatTimeValue(
+            seg.end_time,
+            raw.interval
+          )}`
+      );
+
+    return {
+      state: stateId,
+      occurrences: stateSegments.length,
+      total_bars: totalBars,
+      avg_return_pct: Number(avg.toFixed(3)),
+      volatility_pct: Number(vol.toFixed(3)),
+      win_rate_pct: Number(winRate.toFixed(1)),
+      recent_periods: recentPeriods,
+    };
+  });
+
+  return {
+    ...raw,
+    candles,
+    segments,
+    current_state:
+      candles.length > 0 ? candles[candles.length - 1].state : raw.current_state,
+    summaries,
+  };
+}
